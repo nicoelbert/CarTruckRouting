@@ -1,0 +1,14 @@
+{
+  "scenario": "Beispiel-klein",
+  "dataset_path": "data/sample_small.json",
+  "plot": {
+    "output_path": "plots/sample_small_network.png",
+    "show": false,
+    "annotate": true
+  },
+  "solver": {
+    "log_progress": true,
+    "cbc_log": true,
+    "warm_start": true
+  }
+}
