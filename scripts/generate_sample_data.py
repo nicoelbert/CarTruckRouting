@@ -76,6 +76,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=0.10,
         help="Share of vehicles that require two length units (default: 0.10).",
     )
+    parser.add_argument(
+        "--max-per-location",
+        type=int,
+        default=None,
+        help="Maximum number of vehicles per source/destination (default: unlimited).",
+    )
     return parser.parse_args(argv)
 
 
@@ -89,6 +95,7 @@ def main(argv: list[str] | None = None) -> None:
         num_vehicles=args.vehicles,
         over_height_share=args.over_height_share,
         long_vehicle_share=args.long_vehicle_share,
+        max_vehicles_per_location=args.max_per_location,
     )
     save_dataset(data, args.output)
     print(

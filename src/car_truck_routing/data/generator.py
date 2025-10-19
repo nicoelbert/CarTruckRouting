@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import json
 import random
+import warnings
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Sequence, Tuple, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover - only for type hints
+    from ..config import Config, GeneratorConfig
 
 
 @dataclass(frozen=True)
@@ -159,6 +163,7 @@ def generate_sample_vehicles(
     count: int = 200,
     over_height_share: float = 0.15,
     long_vehicle_share: float = 0.1,
+    max_vehicles_per_location: Optional[int] = None,
 ) -> List[Vehicle]:
     """
     Create synthetic vehicles with random source/destination assignments.
@@ -171,13 +176,37 @@ def generate_sample_vehicles(
         count: Number of vehicles to create.
         over_height_share: Approximate fraction requiring top deck.
         long_vehicle_share: Approximate fraction that needs two length units.
+        max_vehicles_per_location: Limits how many vehicles share the same source or
+            destination. ``None`` keeps the original unrestricted behaviour.
     """
 
     hub_ids = tuple(h.id for h in hubs)
     vehicles: List[Vehicle] = []
-    for idx in range(count):
-        source = rng.choice(sources)
-        destination = rng.choice(destinations)
+    slots_sources: List[Location]
+    slots_destinations: List[Location]
+
+    if max_vehicles_per_location is not None and max_vehicles_per_location > 0:
+        slots_sources = [src for src in sources for _ in range(max_vehicles_per_location)]
+        slots_destinations = [dst for dst in destinations for _ in range(max_vehicles_per_location)]
+        rng.shuffle(slots_sources)
+        rng.shuffle(slots_destinations)
+        max_count = min(count, len(slots_sources), len(slots_destinations))
+        if max_count < count:
+            warnings.warn(
+                "Requested number of vehicles exceeds max_vehicles_per_location constraint. "
+                f"Truncating to {max_count} vehicles.",
+                RuntimeWarning,
+            )
+        selected_sources = slots_sources[:max_count]
+        selected_destinations = slots_destinations[:max_count]
+    else:
+        selected_sources = [rng.choice(sources) for _ in range(count)]
+        selected_destinations = [rng.choice(destinations) for _ in range(count)]
+        max_count = count
+
+    for idx in range(max_count):
+        source = selected_sources[idx]
+        destination = selected_destinations[idx]
         over_height = rng.random() < over_height_share
         length_units = 2 if rng.random() < long_vehicle_share else 1
         vehicle = Vehicle(
@@ -201,6 +230,7 @@ def generate_sample_dataset(
     num_vehicles: int = 200,
     over_height_share: float = 0.15,
     long_vehicle_share: float = 0.1,
+    max_vehicles_per_location: Optional[int] = None,
 ) -> Dict[str, object]:
     """
     Produce a combined dataset (locations + vehicles) for quick demos.
@@ -226,14 +256,16 @@ def generate_sample_dataset(
         count=num_vehicles,
         over_height_share=over_height_share,
         long_vehicle_share=long_vehicle_share,
+        max_vehicles_per_location=max_vehicles_per_location,
     )
     dataset = location_dataset.to_dict()
     dataset["vehicles"] = [vehicle.to_dict() for vehicle in vehicles]
     dataset["metadata"].update(
         {
-            "num_vehicles": num_vehicles,
+            "num_vehicles": len(vehicles),
             "over_height_share": over_height_share,
             "long_vehicle_share": long_vehicle_share,
+            "max_vehicles_per_location": max_vehicles_per_location,
         }
     )
     return dataset
@@ -244,6 +276,44 @@ def save_dataset(data: Dict[str, object], output_path: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2, ensure_ascii=False)
+
+
+def generate_dataset_from_config(config: "Config", *, overwrite: bool = False) -> Path:
+    """
+    Create a dataset based on ``config.generator`` parameters and write it to disk.
+
+    Args:
+        config: Loaded configuration for a scenario.
+        overwrite: When ``False`` (default) an existing dataset will be kept.
+
+    Returns:
+        Path to the dataset JSON file.
+    """
+
+    generator_settings: Optional["GeneratorConfig"] = getattr(config, "generator", None)
+    if generator_settings is None:
+        raise ValueError(
+            "Configuration does not include a 'generator' section. "
+            "Add generator parameters to use on-demand dataset creation."
+        )
+
+    target_path = generator_settings.output_path or config.dataset_path
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    if target_path.exists() and not overwrite:
+        return target_path
+
+    dataset = generate_sample_dataset(
+        seed=generator_settings.seed,
+        num_sources=generator_settings.num_sources,
+        num_destinations=generator_settings.num_destinations,
+        num_handover_hubs=generator_settings.num_handover_hubs,
+        num_vehicles=generator_settings.num_vehicles,
+        over_height_share=generator_settings.over_height_share,
+        long_vehicle_share=generator_settings.long_vehicle_share,
+        max_vehicles_per_location=generator_settings.max_vehicles_per_location,
+    )
+    save_dataset(dataset, target_path)
+    return target_path
 
 
 def _generate_locations_for_country(

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +27,8 @@ import pulp
 
 from .config import Config, PlotConfig
 from .data.generator import Depot, Location, Vehicle
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 # --------------------------------------------------------------------------- #
@@ -101,6 +104,72 @@ class StageResult:
     status: str
     objective: float
     routes: List[RouteResult]
+    clusters: Optional[List[Dict[str, object]]] = None
+
+
+_STATUS_PRIORITY = {
+    "Infeasible": 0,
+    "Undefined": 1,
+    "Unbounded": 1,
+    "Not Solved": 1,
+    "NotSolved": 1,
+    "Feasible": 2,
+    "Optimal": 3,
+    "Trivial": 4,
+}
+
+
+def _merge_status(current: str, new: str) -> str:
+    """Wählt die schlechtere (kritischere) von zwei Lösungsstatusmeldungen aus."""
+
+    if current is None:
+        return new
+    if new is None:
+        return current
+    rank_current = _STATUS_PRIORITY.get(current, 0)
+    rank_new = _STATUS_PRIORITY.get(new, 0)
+    if rank_new < rank_current:
+        return new
+    if rank_new > rank_current:
+        return current
+    # Bei gleicher Stufe soll Feasible bevorzugt gegenüber Optimal bleiben, falls beides Feasible.
+    if current == "Optimal" and new == "Feasible":
+        return "Feasible"
+    if current == "Feasible" and new == "Optimal":
+        return "Feasible"
+    return current
+
+
+def _relative_path(path: Path, base: Optional[Path]) -> Optional[str]:
+    if path is None or base is None:
+        return None
+    try:
+        return str(path.resolve().relative_to(base.resolve()))
+    except (ValueError, RuntimeError):
+        return None
+
+
+def _slugify(value: str) -> str:
+    candidate = re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
+    return candidate or "scenario"
+
+
+def _solution_file_path(config: Config, max_trucks_per_vrp: int) -> Path:
+    directory = (
+        PROJECT_ROOT
+        / "data"
+        / "solutions"
+        / _slugify(config.scenario)
+        / f"v{max_trucks_per_vrp}"
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / "solution.json"
+
+
+def _write_solution(path: Path, payload: Dict[str, object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2, ensure_ascii=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -204,31 +273,120 @@ def _aggregate_demands_by_location(
     return {
         node_id: CustomerDemand(location=location_lookup[node_id], demand=demand)
         for node_id, demand in demands.items()
-    }
+}
 
 
-def _generate_trucks_for_hub(stage_label: str, hub_id: str, total_demand: int) -> List[Dict[str, object]]:
+def _generate_trucks_for_hub(
+    stage_label: str,
+    hub_id: str,
+    total_demand: int,
+    *,
+    truck_capacity: int,
+    reserve_trucks: int,
+    min_trucks: int = 1,
+) -> List[Dict[str, object]]:
     """
-    Erzeugt eine minimale Flotte an Trucks (Kapazität 8 und 4), um die Nachfrage abdecken.
+    Erzeugt eine minimale Flotte an Trucks, um die Nachfrage abzudecken.
     """
 
     if total_demand <= 0:
         return []
 
+    truck_capacity = max(1, truck_capacity)
+    reserve_trucks = max(0, reserve_trucks)
+    min_trucks = max(1, min_trucks)
+
+    base_trucks = max(min_trucks, math.ceil(total_demand / truck_capacity))
+    target_trucks = base_trucks + reserve_trucks
+
     trucks: List[Dict[str, object]] = []
-    remaining = total_demand
-    truck_idx = 1
-    while remaining > 0:
-        capacity = 8 if remaining > 4 else 4
+    for idx in range(1, target_trucks + 1):
         trucks.append(
             {
-                "id": f"{stage_label}_H{hub_id}_TRUCK_{truck_idx}",
-                "capacity": capacity,
+                "id": f"{stage_label}_H{hub_id}_TRUCK_{idx}",
+                "capacity": truck_capacity,
             }
         )
-        remaining -= capacity
-        truck_idx += 1
     return trucks
+
+
+def _angle_from(center_lat: float, center_lon: float, location: Location) -> float:
+    """Gibt den Winkel des Standortes relativ zu einem Zentrum zurück."""
+
+    return math.atan2(location.latitude - center_lat, location.longitude - center_lon)
+
+
+def _partition_customers_sweep(
+    customers: Dict[str, CustomerDemand],
+    center_lat: float,
+    center_lon: float,
+    trucks: List[Dict[str, object]],
+    log,
+    hub_id: str,
+    stage_label: str,
+) -> List[Dict[str, object]]:
+    """
+    Gruppiert Kunden über einen Sweep-Algorithmus in Kapazitäts-beschränkte Cluster.
+
+    Jeder Cluster wird einem Truck zugewiesen; überschüssige Kunden werden der letzten Tour angehängt.
+    """
+
+    if not customers or not trucks:
+        return []
+
+    sorted_ids = sorted(
+        customers.keys(),
+        key=lambda cid: _angle_from(center_lat, center_lon, customers[cid].location),
+    )
+
+    clusters: List[Dict[str, object]] = []
+    truck_idx = 0
+    current_truck = trucks[truck_idx]
+    current_ids: List[str] = []
+    current_load = 0
+
+    for cust_id in sorted_ids:
+        demand = customers[cust_id].demand
+        if demand > current_truck["capacity"]:
+            log(
+                f"Warnung: Kunde {cust_id} (Hub {hub_id}, {stage_label}) hat Nachfrage {demand} > Truck-Kapazität {current_truck['capacity']}"
+            )
+
+        if current_ids and current_load + demand > current_truck["capacity"] and truck_idx < len(trucks) - 1:
+            clusters.append(
+                {
+                    "truck": current_truck,
+                    "customer_ids": current_ids,
+                    "load": current_load,
+                }
+            )
+            truck_idx += 1
+            current_truck = trucks[truck_idx]
+            current_ids = []
+            current_load = 0
+
+        current_ids.append(cust_id)
+        current_load += demand
+
+    if current_ids:
+        clusters.append(
+            {
+                "truck": current_truck,
+                "customer_ids": current_ids,
+                "load": current_load,
+            }
+        )
+
+    # Falls zu viele Cluster entstanden sind (mehr als Trucks), hänge die überschüssigen Kunden an die letzte Tour.
+    while len(clusters) > len(trucks):
+        spill = clusters.pop()
+        clusters[-1]["customer_ids"].extend(spill["customer_ids"])
+        clusters[-1]["load"] += spill["load"]
+        log(
+            f"Hinweis: Cluster zusammengelegt (Hub {hub_id}, {stage_label}), um Truckanzahl einzuhalten."
+        )
+
+    return clusters
 
 
 # --------------------------------------------------------------------------- #
@@ -236,23 +394,24 @@ def _generate_trucks_for_hub(stage_label: str, hub_id: str, total_demand: int) -
 # --------------------------------------------------------------------------- #
 
 
-def _solve_stage1_for_hub(
+def _run_stage1_vrp(
     hub: Location,
     depot: Depot,
     customers: Dict[str, CustomerDemand],
     trucks: List[Dict[str, object]],
     log,
     cbc_log: bool,
+    label: str,
 ) -> StageResult:
-    """
-    Löst ein Stage-1-VRP (Depot L0 → Quellen → Hub → Depot L0) für einen Hub.
-    """
+    """Löst ein VRP für Stage 1 mit den angegebenen Kunden und Trucks."""
 
     if not customers:
-        log(f"Hub {hub.id}: keine Fahrzeuge zu bedienen.")
+        log(f"Hub {hub.id}: Stage 1 {label} – keine Kunden.")
         return StageResult(status="Trivial", objective=0.0, routes=[])
 
-    log(f"Hub {hub.id}: starte Stage-1-VRP mit {len(customers)} Quellen und {len(trucks)} Trucks.")
+    log(
+        f"Hub {hub.id}: Stage 1 {label} startet ({len(customers)} Quellen, {len(trucks)} Trucks)."
+    )
 
     model = pulp.LpProblem(f"Stage1_{hub.id}", pulp.LpMinimize)
 
@@ -283,9 +442,10 @@ def _solve_stage1_for_hub(
         arcs.append((cust, hub.id))
     arcs.append((hub.id, depot.id))
 
+    arc_keys = [f"{i}->{j}" for i, j in arcs]
     x = pulp.LpVariable.dicts(
         f"x_stage1_{hub.id}",
-        (truck_ids, [f"{i}->{j}" for i, j in arcs]),
+        (truck_ids, arc_keys),
         lowBound=0,
         upBound=1,
         cat="Binary",
@@ -378,10 +538,19 @@ def _solve_stage1_for_hub(
 
     solver = pulp.PULP_CBC_CMD(msg=cbc_log)
     start = time.perf_counter()
+    total_vars = len(model.variables())
+    binary_vars = sum(1 for var in model.variables() if var.cat == pulp.LpBinary)
+    integer_vars = sum(
+        1 for var in model.variables() if var.cat == pulp.LpInteger and var.cat != pulp.LpBinary
+    )
+    log(
+        f"Hub {hub.id}: Stage 1 {label} – Modellgröße {total_vars} Variablen "
+        f"(binär {binary_vars}, ganzzahlig {integer_vars}), {len(model.constraints)} Constraints."
+    )
     model.solve(solver)
     solve_time = time.perf_counter() - start
     status = pulp.LpStatus[model.status]
-    log(f"Hub {hub.id}: CBC-Status {status} (Stage 1, Dauer {solve_time:.2f}s).")
+    log(f"Hub {hub.id}: Stage 1 {label} CBC-Status {status}, Dauer {solve_time:.2f}s.")
 
     if status not in {"Optimal", "Feasible"}:
         return StageResult(status=status, objective=float("nan"), routes=[])
@@ -419,23 +588,118 @@ def _solve_stage1_for_hub(
     return StageResult(status=status, objective=total_distance, routes=routes)
 
 
-def _solve_stage2_for_hub(
+def _solve_stage1_for_hub(
     hub: Location,
     depot: Depot,
     customers: Dict[str, CustomerDemand],
     trucks: List[Dict[str, object]],
     log,
     cbc_log: bool,
+    max_trucks_per_vrp: int,
 ) -> StageResult:
-    """
-    Löst ein Stage-2-VRP (Depot L1 → Hub → Ziele → Depot L1) für einen Hub.
-    """
+    """Cluster-Bildung (Sweep) und anschließende VRP-Lösung für Stage 1."""
 
     if not customers:
-        log(f"Hub {hub.id}: keine Fahrzeuge für Stage 2.")
+        log(f"Hub {hub.id}: keine Fahrzeuge zu bedienen (Stage 1).")
+        return StageResult(status="Trivial", objective=0.0, routes=[], clusters=[])
+
+    clusters = _partition_customers_sweep(
+        customers,
+        center_lat=depot.latitude,
+        center_lon=depot.longitude,
+        trucks=trucks,
+        log=log,
+        hub_id=hub.id,
+    stage_label="Stage 1",
+)
+
+    stage_status = "Optimal"
+    total_distance = 0.0
+    routes: List[RouteResult] = []
+    summaries: List[Dict[str, object]] = []
+    batch_size = max(1, max_trucks_per_vrp)
+
+    atomic_indices = list(range(1, len(clusters) + 1))
+
+    for start in range(0, len(clusters), batch_size):
+        batch = clusters[start : start + batch_size]
+        cluster_numbers = atomic_indices[start : start + len(batch)]
+        batch_trucks = [cluster["truck"] for cluster in batch]
+        batch_customer_ids = [cid for cluster in batch for cid in cluster["customer_ids"]]
+        batch_customers = {cid: customers[cid] for cid in batch_customer_ids}
+        capacities = [truck["capacity"] for truck in batch_trucks]
+        total_load = sum(cluster["load"] for cluster in batch)
+        total_customers = len(batch_customer_ids)
+        label_suffix = (
+            str(cluster_numbers[0])
+            if len(cluster_numbers) == 1
+            else f"{cluster_numbers[0]}-{cluster_numbers[-1]}"
+        )
+        log(
+            f"Hub {hub.id}: Stage 1 Block {label_suffix} startet "
+            f"({total_customers} Quellen, {len(batch_trucks)} Trucks, Kapazitäten {capacities}, Last {total_load})."
+        )
+        result = _run_stage1_vrp(
+            hub,
+            depot,
+            batch_customers,
+            batch_trucks,
+            log,
+            cbc_log,
+            f"Cluster {label_suffix}",
+        )
+
+        routes.extend(result.routes)
+        stage_status = _merge_status(stage_status, result.status)
+        if result.objective is not None and not math.isnan(result.objective):
+            total_distance += result.objective
+
+        routes_by_truck = {route.truck_id: route for route in result.routes}
+        ignore_nodes = {depot.id, hub.id}
+        for local_idx, cluster in enumerate(batch):
+            truck = cluster["truck"]
+            truck_id = truck["id"]
+            route = routes_by_truck.get(truck_id)
+            route_distance = route.distance if route else 0.0
+            served_customers = (
+                [node for node in route.sequence if node not in ignore_nodes]
+                if route
+                else cluster["customer_ids"]
+            )
+            summaries.append(
+                {
+                    "block": label_suffix,
+                    "cluster": cluster_numbers[local_idx],
+                    "truck_id": truck_id,
+                    "capacity": truck["capacity"],
+                    "load": cluster["load"],
+                    "customers": served_customers,
+                    "status": result.status,
+                    "objective": route_distance,
+                }
+            )
+
+    return StageResult(status=stage_status, objective=total_distance, routes=routes, clusters=summaries)
+
+
+def _run_stage2_vrp(
+    hub: Location,
+    depot: Depot,
+    customers: Dict[str, CustomerDemand],
+    trucks: List[Dict[str, object]],
+    log,
+    cbc_log: bool,
+    label: str,
+) -> StageResult:
+    """Löst ein VRP für Stage 2 mit den angegebenen Kunden und Trucks."""
+
+    if not customers:
+        log(f"Hub {hub.id}: Stage 2 {label} – keine Kunden.")
         return StageResult(status="Trivial", objective=0.0, routes=[])
 
-    log(f"Hub {hub.id}: starte Stage-2-VRP mit {len(customers)} Zielen und {len(trucks)} Trucks.")
+    log(
+        f"Hub {hub.id}: Stage 2 {label} startet ({len(customers)} Ziele, {len(trucks)} Trucks)."
+    )
 
     model = pulp.LpProblem(f"Stage2_{hub.id}", pulp.LpMinimize)
 
@@ -464,9 +728,10 @@ def _solve_stage2_for_hub(
             arcs.append((cust, other))
         arcs.append((cust, depot.id))
 
+    arc_keys = [f"{i}->{j}" for i, j in arcs]
     x = pulp.LpVariable.dicts(
         f"x_stage2_{hub.id}",
-        (truck_ids, [f"{i}->{j}" for i, j in arcs]),
+        (truck_ids, arc_keys),
         lowBound=0,
         upBound=1,
         cat="Binary",
@@ -553,10 +818,21 @@ def _solve_stage2_for_hub(
 
     solver = pulp.PULP_CBC_CMD(msg=cbc_log)
     start = time.perf_counter()
+    total_vars = len(model.variables())
+    binary_vars = sum(1 for var in model.variables() if var.cat == pulp.LpBinary)
+    integer_vars = sum(
+        1
+        for var in model.variables()
+        if var.cat == pulp.LpInteger and var.cat != pulp.LpBinary
+    )
+    log(
+        f"Hub {hub.id}: Stage 2 {label} – Modellgröße {total_vars} Variablen "
+        f"(binär {binary_vars}, ganzzahlig {integer_vars}), {len(model.constraints)} Constraints."
+    )
     model.solve(solver)
     solve_time = time.perf_counter() - start
     status = pulp.LpStatus[model.status]
-    log(f"Hub {hub.id}: CBC-Status {status} (Stage 2, Dauer {solve_time:.2f}s).")
+    log(f"Hub {hub.id}: Stage 2 {label} CBC-Status {status}, Dauer {solve_time:.2f}s.")
 
     if status not in {"Optimal", "Feasible"}:
         return StageResult(status=status, objective=float("nan"), routes=[])
@@ -591,6 +867,100 @@ def _solve_stage2_for_hub(
     return StageResult(status=status, objective=total_distance, routes=routes)
 
 
+def _solve_stage2_for_hub(
+    hub: Location,
+    depot: Depot,
+    customers: Dict[str, CustomerDemand],
+    trucks: List[Dict[str, object]],
+    log,
+    cbc_log: bool,
+    max_trucks_per_vrp: int,
+) -> StageResult:
+    """Cluster-Bildung (Sweep) und anschließende VRP-Lösung für Stage 2."""
+
+    if not customers:
+        log(f"Hub {hub.id}: keine Fahrzeuge für Stage 2.")
+        return StageResult(status="Trivial", objective=0.0, routes=[], clusters=[])
+
+    clusters = _partition_customers_sweep(
+        customers,
+        center_lat=hub.latitude,
+        center_lon=hub.longitude,
+        trucks=trucks,
+        log=log,
+        hub_id=hub.id,
+        stage_label="Stage 2",
+    )
+
+    stage_status = "Optimal"
+    total_distance = 0.0
+    routes: List[RouteResult] = []
+    summaries: List[Dict[str, object]] = []
+    batch_size = max(1, max_trucks_per_vrp)
+
+    atomic_indices = list(range(1, len(clusters) + 1))
+
+    for start in range(0, len(clusters), batch_size):
+        batch = clusters[start : start + batch_size]
+        cluster_numbers = atomic_indices[start : start + len(batch)]
+        batch_trucks = [cluster["truck"] for cluster in batch]
+        batch_customer_ids = [cid for cluster in batch for cid in cluster["customer_ids"]]
+        batch_customers = {cid: customers[cid] for cid in batch_customer_ids}
+        capacities = [truck["capacity"] for truck in batch_trucks]
+        total_load = sum(cluster["load"] for cluster in batch)
+        total_customers = len(batch_customer_ids)
+        label_suffix = (
+            str(cluster_numbers[0])
+            if len(cluster_numbers) == 1
+            else f"{cluster_numbers[0]}-{cluster_numbers[-1]}"
+        )
+        log(
+            f"Hub {hub.id}: Stage 2 Block {label_suffix} startet "
+            f"({total_customers} Ziele, {len(batch_trucks)} Trucks, Kapazitäten {capacities}, Last {total_load})."
+        )
+        result = _run_stage2_vrp(
+            hub,
+            depot,
+            batch_customers,
+            batch_trucks,
+            log,
+            cbc_log,
+            f"Cluster {label_suffix}",
+        )
+
+        routes.extend(result.routes)
+        stage_status = _merge_status(stage_status, result.status)
+        if result.objective is not None and not math.isnan(result.objective):
+            total_distance += result.objective
+
+        routes_by_truck = {route.truck_id: route for route in result.routes}
+        ignore_nodes = {depot.id, hub.id}
+        for local_idx, cluster in enumerate(batch):
+            truck = cluster["truck"]
+            truck_id = truck["id"]
+            route = routes_by_truck.get(truck_id)
+            route_distance = route.distance if route else 0.0
+            served_customers = (
+                [node for node in route.sequence if node not in ignore_nodes]
+                if route
+                else cluster["customer_ids"]
+            )
+            summaries.append(
+                {
+                    "block": label_suffix,
+                    "cluster": cluster_numbers[local_idx],
+                    "truck_id": truck_id,
+                    "capacity": truck["capacity"],
+                    "load": cluster["load"],
+                    "customers": served_customers,
+                    "status": result.status,
+                    "objective": route_distance,
+                }
+            )
+
+    return StageResult(status=stage_status, objective=total_distance, routes=routes, clusters=summaries)
+
+
 # --------------------------------------------------------------------------- #
 # Gesamtsolver                                                                #
 # --------------------------------------------------------------------------- #
@@ -602,6 +972,28 @@ def solve(config: Config) -> Dict[str, object]:
     solver_options = config.extras.get("solver", {}) if config.extras else {}
     log_progress = bool(solver_options.get("log_progress", False))
     cbc_log = bool(solver_options.get("cbc_log", False))
+    try:
+        max_trucks_per_vrp = int(solver_options.get("max_trucks_per_vrp", 1))
+    except (TypeError, ValueError):
+        max_trucks_per_vrp = 1
+    max_trucks_per_vrp = max(1, max_trucks_per_vrp)
+
+    def _as_int(option_name: str, default: int) -> int:
+        value = solver_options.get(option_name, default)
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return default
+
+    truck_capacity_default = _as_int("truck_capacity", 8)
+    truck_capacity_stage1 = _as_int("truck_capacity_stage1", truck_capacity_default)
+    truck_capacity_stage2 = _as_int("truck_capacity_stage2", truck_capacity_default)
+    reserve_trucks_default = _as_int("reserve_trucks", 2)
+    reserve_trucks_stage1 = _as_int("reserve_trucks_stage1", reserve_trucks_default)
+    reserve_trucks_stage2 = _as_int("reserve_trucks_stage2", reserve_trucks_default)
+    min_trucks_default = _as_int("min_trucks", 1)
+    min_trucks_stage1 = _as_int("min_trucks_stage1", min_trucks_default)
+    min_trucks_stage2 = _as_int("min_trucks_stage2", min_trucks_default)
 
     def _log(message: str) -> None:
         if log_progress:
@@ -628,45 +1020,129 @@ def solve(config: Config) -> Dict[str, object]:
     # 2a) Stage 1 lösen (pro Hub VRP auf Quellen).
     sources_lookup = {loc.id: loc for loc in sources}
     stage1_results: Dict[str, StageResult] = {}
-    stage1_total = 0.0
 
     for hub in hubs:
         customers = _aggregate_demands_by_location(
             vehicles, hub_assignment, sources_lookup, hub.id, "source_id"
         )
         total_demand = sum(cd.demand for cd in customers.values())
-        trucks = _generate_trucks_for_hub("STAGE1", hub.id, total_demand)
-        result = _solve_stage1_for_hub(hub, depot_stage1, customers, trucks, _log, cbc_log)
+        trucks = _generate_trucks_for_hub(
+            "STAGE1",
+            hub.id,
+            total_demand,
+            truck_capacity=truck_capacity_stage1,
+            reserve_trucks=reserve_trucks_stage1,
+            min_trucks=min_trucks_stage1,
+        )
+        result = _solve_stage1_for_hub(
+            hub,
+            depot_stage1,
+            customers,
+            trucks,
+            _log,
+            cbc_log,
+            max_trucks_per_vrp,
+        )
         stage1_results[hub.id] = result
-        if result.status in {"Optimal", "Feasible"}:
-            stage1_total += result.objective
 
     # 2b) Stage 2 lösen (pro Hub VRP auf Ziele).
     destinations_lookup = {loc.id: loc for loc in destinations}
     stage2_results: Dict[str, StageResult] = {}
-    stage2_total = 0.0
 
     for hub in hubs:
         customers = _aggregate_demands_by_location(
             vehicles, hub_assignment, destinations_lookup, hub.id, "destination_id"
         )
         total_demand = sum(cd.demand for cd in customers.values())
-        trucks = _generate_trucks_for_hub("STAGE2", hub.id, total_demand)
-        result = _solve_stage2_for_hub(hub, depot_stage2, customers, trucks, _log, cbc_log)
+        trucks = _generate_trucks_for_hub(
+            "STAGE2",
+            hub.id,
+            total_demand,
+            truck_capacity=truck_capacity_stage2,
+            reserve_trucks=reserve_trucks_stage2,
+            min_trucks=min_trucks_stage2,
+        )
+        result = _solve_stage2_for_hub(
+            hub,
+            depot_stage2,
+            customers,
+            trucks,
+            _log,
+            cbc_log,
+            max_trucks_per_vrp,
+        )
         stage2_results[hub.id] = result
-        if result.status in {"Optimal", "Feasible"}:
-            stage2_total += result.objective
 
-    total_objective = stage1_total + stage2_total
+    def _summarize_stage(results: Dict[str, StageResult], label: str) -> Dict[str, object]:
+        summary_status = "Optimal"
+        total_distance = 0.0
+        all_routes = []
+        cluster_rows: List[Dict[str, object]] = []
+        for hub_id, result in results.items():
+            summary_status = _merge_status(summary_status, result.status)
+            if result.objective is not None and not math.isnan(result.objective):
+                total_distance += result.objective
+            for route in result.routes:
+                all_routes.append((hub_id, route.truck_id, route.distance))
+            for cluster in result.clusters or []:
+                cluster_rows.append(
+                    {
+                        "hub": hub_id,
+                        "cluster": cluster.get("cluster"),
+                        "truck_id": cluster.get("truck_id"),
+                        "status": cluster.get("status"),
+                        "load": cluster.get("load"),
+                        "capacity": cluster.get("capacity"),
+                        "num_customers": len(cluster.get("customers", [])),
+                    }
+                )
+        active_routes = len(all_routes)
+        unique_trucks = len({truck for _, truck, _ in all_routes})
+        _log(
+            f"{label}: {active_routes} Routen, {unique_trucks} Trucks aktiv, "
+            f"Distanz {total_distance:.2f}."
+        )
+        return {
+            "status": summary_status,
+            "total_distance": total_distance,
+            "routes": [
+                {"hub": hub, "truck_id": truck, "distance": dist}
+                for hub, truck, dist in all_routes
+            ],
+            "clusters": cluster_rows,
+        }
+
+    summary_stage1 = _summarize_stage(stage1_results, "Stage 1 Zusammenfassung")
+    summary_stage2 = _summarize_stage(stage2_results, "Stage 2 Zusammenfassung")
+
+    total_objective = summary_stage1["total_distance"] + summary_stage2["total_distance"]
+    overall_status = _merge_status(summary_stage1["status"], summary_stage2["status"])
     _log(
-        f"Stage 1 Gesamtkosten: {stage1_total:.2f}, "
-        f"Stage 2 Gesamtkosten: {stage2_total:.2f}, "
-        f"Total: {total_objective:.2f}"
+        f"Gesamtkosten: {total_objective:.2f} (Stage 1: {summary_stage1['total_distance']:.2f}, "
+        f"Stage 2: {summary_stage2['total_distance']:.2f})."
     )
     _log(f"Gesamtlaufzeit: {time.perf_counter() - start_time:.2f}s.")
 
-    return {
+    config_dir = config.config_path.parent if config.config_path else None
+    dataset_rel = _relative_path(config.dataset_path, config_dir)
+    dataset_repo_rel = _relative_path(config.dataset_path, PROJECT_ROOT)
+
+    solution_path = _solution_file_path(config, max_trucks_per_vrp)
+    solution_dir = solution_path.parent
+    solution_plot_output = solution_dir / "routes.png"
+    network_plot_output = solution_dir / "network.png"
+    config_plot_output = config.plot.output_path
+
+    solution_payload: Dict[str, object] = {
         "scenario": config.scenario,
+        "dataset_path": str(config.dataset_path),
+        "dataset_rel": dataset_rel,
+        "dataset_repo_rel": dataset_repo_rel,
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "config": {
+            "path": str(config.config_path) if config.config_path else None,
+            "dir": str(config_dir) if config_dir else None,
+        },
         "hub_assignment": hub_assignment,
         "stage1": {
             hub_id: {
@@ -676,6 +1152,7 @@ def solve(config: Config) -> Dict[str, object]:
                     {"truck_id": r.truck_id, "sequence": r.sequence, "distance": r.distance}
                     for r in result.routes
                 ],
+                "clusters": result.clusters,
             }
             for hub_id, result in stage1_results.items()
         },
@@ -687,11 +1164,57 @@ def solve(config: Config) -> Dict[str, object]:
                     {"truck_id": r.truck_id, "sequence": r.sequence, "distance": r.distance}
                     for r in result.routes
                 ],
+                "clusters": result.clusters,
             }
             for hub_id, result in stage2_results.items()
         },
         "objective": total_objective,
+        "solver": {
+            "cbc_log": cbc_log,
+            "log_progress": log_progress,
+            "max_trucks_per_vrp": max_trucks_per_vrp,
+            "truck_capacity": {
+                "stage1": truck_capacity_stage1,
+                "stage2": truck_capacity_stage2,
+            },
+            "reserve_trucks": {
+                "stage1": reserve_trucks_stage1,
+                "stage2": reserve_trucks_stage2,
+            },
+            "min_trucks": {
+                "stage1": min_trucks_stage1,
+                "stage2": min_trucks_stage2,
+            },
+        },
+        "plot": {
+            "annotate": config.plot.annotate,
+            "show": config.plot.show,
+            "network_output_path": str(network_plot_output),
+            "solution_output_path": str(solution_plot_output),
+            "config_output_path": str(config_plot_output) if config_plot_output else None,
+        },
+        "summary": {
+            "status": overall_status,
+            "stage1": summary_stage1,
+            "stage2": summary_stage2,
+            "total_distance": total_objective,
+        },
     }
+
+    solution_payload["saved_to"] = str(solution_path)
+    _write_solution(solution_path, solution_payload)
+
+    return solution_payload
+
+
+def load_solution(solution_path: str | Path) -> Dict[str, object]:
+    """
+    Lädt eine zuvor gespeicherte Solver-Lösung aus ``data/solutions`` (oder einem beliebigen Pfad).
+    """
+
+    path = Path(solution_path)
+    with path.open("r", encoding="utf-8") as handle:
+        return json.load(handle)
 
 
 # Optionaler CLI-Einstiegspunkt.

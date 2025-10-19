@@ -5,40 +5,40 @@
       "name": "Lyon Area 01",
       "country": "FR",
       "role": "source",
-      "latitude": 45.931312,
-      "longitude": 3.980719
+      "latitude": 45.361939,
+      "longitude": 5.17728
     },
     {
       "id": "FR_SRC_002",
       "name": "Paris Area 01",
       "country": "FR",
       "role": "source",
-      "latitude": 48.586635,
-      "longitude": 1.853979
+      "latitude": 49.0186,
+      "longitude": 2.314581
     },
     {
       "id": "FR_SRC_003",
       "name": "Marseille Area 01",
       "country": "FR",
       "role": "source",
-      "latitude": 43.580265,
-      "longitude": 5.687859
+      "latitude": 42.955717,
+      "longitude": 5.89654
     },
     {
       "id": "FR_SRC_004",
       "name": "Bordeaux Area 01",
       "country": "FR",
       "role": "source",
-      "latitude": 45.308415,
-      "longitude": -1.32271
+      "latitude": 45.207225,
+      "longitude": -0.556779
     },
     {
       "id": "FR_SRC_005",
       "name": "Lille Area 01",
       "country": "FR",
       "role": "source",
-      "latitude": 50.535506,
-      "longitude": 2.210935
+      "latitude": 50.635301,
+      "longitude": 2.582201
     }
   ],
   "handover_hubs": [
@@ -73,40 +73,40 @@
       "name": "Berlin Area 01",
       "country": "DE",
       "role": "destination",
-      "latitude": 52.182366,
-      "longitude": 13.41464
+      "latitude": 51.923817,
+      "longitude": 13.172884
     },
     {
       "id": "DE_DST_002",
       "name": "Munich Area 01",
       "country": "DE",
       "role": "destination",
-      "latitude": 47.566943,
-      "longitude": 11.039908
+      "latitude": 48.237535,
+      "longitude": 10.806677
     },
     {
       "id": "DE_DST_003",
       "name": "Hamburg Area 01",
       "country": "DE",
       "role": "destination",
-      "latitude": 53.730961,
-      "longitude": 10.074595
+      "latitude": 53.903601,
+      "longitude": 9.511755
     },
     {
       "id": "DE_DST_004",
       "name": "Frankfurt Area 01",
       "country": "DE",
       "role": "destination",
-      "latitude": 49.775429,
-      "longitude": 8.842778
+      "latitude": 49.790134,
+      "longitude": 7.858304
     },
     {
       "id": "DE_DST_005",
       "name": "Cologne Area 01",
       "country": "DE",
       "role": "destination",
-      "latitude": 51.308817,
-      "longitude": 6.071998
+      "latitude": 51.534573,
+      "longitude": 7.389938
     }
   ],
   "depots": [
@@ -128,113 +128,18 @@
     }
   ],
   "metadata": {
-    "seed": 42,
+    "seed": 21,
     "num_sources": 5,
     "num_handover_hubs": 3,
     "num_destinations": 5,
-    "num_vehicles": 10,
-    "over_height_share": 0.15,
-    "long_vehicle_share": 0.1
+    "num_vehicles": 5,
+    "over_height_share": 0.1,
+    "long_vehicle_share": 0.1,
+    "max_vehicles_per_location": 1
   },
   "vehicles": [
     {
       "id": "VEH_0001",
-      "source_id": "FR_SRC_002",
-      "destination_id": "DE_DST_004",
-      "handover_candidates": [
-        "HUB_STRASBOURG",
-        "HUB_SAARBRUCKEN",
-        "HUB_BASEL"
-      ],
-      "over_height": false,
-      "length_units": 1
-    },
-    {
-      "id": "VEH_0002",
-      "source_id": "FR_SRC_003",
-      "destination_id": "DE_DST_001",
-      "handover_candidates": [
-        "HUB_STRASBOURG",
-        "HUB_SAARBRUCKEN",
-        "HUB_BASEL"
-      ],
-      "over_height": true,
-      "length_units": 2
-    },
-    {
-      "id": "VEH_0003",
-      "source_id": "FR_SRC_003",
-      "destination_id": "DE_DST_005",
-      "handover_candidates": [
-        "HUB_STRASBOURG",
-        "HUB_SAARBRUCKEN",
-        "HUB_BASEL"
-      ],
-      "over_height": false,
-      "length_units": 2
-    },
-    {
-      "id": "VEH_0004",
-      "source_id": "FR_SRC_004",
-      "destination_id": "DE_DST_005",
-      "handover_candidates": [
-        "HUB_STRASBOURG",
-        "HUB_SAARBRUCKEN",
-        "HUB_BASEL"
-      ],
-      "over_height": true,
-      "length_units": 1
-    },
-    {
-      "id": "VEH_0005",
-      "source_id": "FR_SRC_001",
-      "destination_id": "DE_DST_005",
-      "handover_candidates": [
-        "HUB_STRASBOURG",
-        "HUB_SAARBRUCKEN",
-        "HUB_BASEL"
-      ],
-      "over_height": false,
-      "length_units": 1
-    },
-    {
-      "id": "VEH_0006",
-      "source_id": "FR_SRC_003",
-      "destination_id": "DE_DST_005",
-      "handover_candidates": [
-        "HUB_STRASBOURG",
-        "HUB_SAARBRUCKEN",
-        "HUB_BASEL"
-      ],
-      "over_height": false,
-      "length_units": 2
-    },
-    {
-      "id": "VEH_0007",
-      "source_id": "FR_SRC_002",
-      "destination_id": "DE_DST_003",
-      "handover_candidates": [
-        "HUB_STRASBOURG",
-        "HUB_SAARBRUCKEN",
-        "HUB_BASEL"
-      ],
-      "over_height": false,
-      "length_units": 1
-    },
-    {
-      "id": "VEH_0008",
-      "source_id": "FR_SRC_001",
-      "destination_id": "DE_DST_004",
-      "handover_candidates": [
-        "HUB_STRASBOURG",
-        "HUB_SAARBRUCKEN",
-        "HUB_BASEL"
-      ],
-      "over_height": false,
-      "length_units": 1
-    },
-    {
-      "id": "VEH_0009",
       "source_id": "FR_SRC_003",
       "destination_id": "DE_DST_002",
       "handover_candidates": [
@@ -246,9 +151,45 @@
       "length_units": 1
     },
     {
-      "id": "VEH_0010",
-      "source_id": "FR_SRC_003",
+      "id": "VEH_0002",
+      "source_id": "FR_SRC_002",
       "destination_id": "DE_DST_001",
+      "handover_candidates": [
+        "HUB_STRASBOURG",
+        "HUB_SAARBRUCKEN",
+        "HUB_BASEL"
+      ],
+      "over_height": true,
+      "length_units": 1
+    },
+    {
+      "id": "VEH_0003",
+      "source_id": "FR_SRC_001",
+      "destination_id": "DE_DST_003",
+      "handover_candidates": [
+        "HUB_STRASBOURG",
+        "HUB_SAARBRUCKEN",
+        "HUB_BASEL"
+      ],
+      "over_height": true,
+      "length_units": 1
+    },
+    {
+      "id": "VEH_0004",
+      "source_id": "FR_SRC_005",
+      "destination_id": "DE_DST_004",
+      "handover_candidates": [
+        "HUB_STRASBOURG",
+        "HUB_SAARBRUCKEN",
+        "HUB_BASEL"
+      ],
+      "over_height": true,
+      "length_units": 1
+    },
+    {
+      "id": "VEH_0005",
+      "source_id": "FR_SRC_004",
+      "destination_id": "DE_DST_005",
       "handover_candidates": [
         "HUB_STRASBOURG",
         "HUB_SAARBRUCKEN",

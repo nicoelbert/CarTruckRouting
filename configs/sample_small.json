@@ -1,14 +1,28 @@
 {
   "scenario": "Beispiel-klein",
   "dataset_path": "data/sample_small.json",
+  "generator": {
+    "seed": 21,
+    "num_sources": 5,
+    "num_destinations": 5,
+    "num_handover_hubs": 3,
+    "num_vehicles": 5,
+    "over_height_share": 0.1,
+    "long_vehicle_share": 0.1,
+    "max_vehicles_per_location": 1,
+    "output_path": "data/sample_small.json"
+  },
   "plot": {
-    "output_path": "plots/sample_small_network.png",
+    "output_path": "data/solutions/beispiel-klein/network.png",
     "show": false,
     "annotate": true
   },
   "solver": {
     "log_progress": true,
-    "cbc_log": true,
-    "warm_start": true
+    "cbc_log": false,
+    "warm_start": true,
+    "max_trucks_per_vrp": 1,
+    "truck_capacity": 6,
+    "reserve_trucks": 1
   }
 }
