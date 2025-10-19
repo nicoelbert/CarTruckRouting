@@ -20,7 +20,7 @@
   "solver": {
     "log_progress": true,
     "cbc_log": false,
-    "max_trucks_per_vrp": 4,
+    "max_trucks_per_vrp": 3,
     "truck_capacity": 4,
     "reserve_trucks": 0
   }
